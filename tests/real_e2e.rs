@@ -6,9 +6,10 @@ use std::{
 use agent_client_protocol::{
     Channel, Client,
     schema::{
-        ClientCapabilities, ContentBlock, Implementation, InitializeRequest, NewSessionRequest,
-        PromptRequest, ProtocolVersion, RequestPermissionOutcome, RequestPermissionRequest,
-        RequestPermissionResponse, SelectedPermissionOutcome, SessionId, SetSessionModeRequest,
+        ClientCapabilities, ContentBlock, EnvVariable, Implementation, InitializeRequest,
+        McpServer, McpServerStdio, NewSessionRequest, PromptRequest, ProtocolVersion,
+        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+        SelectedPermissionOutcome, SessionId, SessionNotification, SetSessionModeRequest,
     },
 };
 use assert_cmd::Command;
@@ -223,6 +224,162 @@ async fn real_claude_acp_permission_edit_flow() {
             .expect("find ACP transcript")
             .is_some(),
         "real ACP prompt did not create a Claude transcript for deterministic session id"
+    );
+}
+
+async fn run_real_mcp_session(label: &str, option_id: &'static str) -> (usize, usize, String) {
+    let temp = tempfile::tempdir().expect("temp git repo");
+    let _setting_sources = EnvVarGuard::set("CLAUDE_CODE_ACP_SETTING_SOURCES", "project");
+    assert!(
+        StdCommand::new("git")
+            .arg("init")
+            .current_dir(temp.path())
+            .status()
+            .expect("git init")
+            .success()
+    );
+    let marker = temp.path().join("mcp-marker.txt");
+    let server_script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mcp/marker-server.mjs");
+    let session_id = SessionId::new(deterministic_session_id(temp.path(), label));
+    let permission_requests = Arc::new(Mutex::new(Vec::<RequestPermissionRequest>::new()));
+    let (client_transport, server_transport) = Channel::duplex();
+    let server_task = tokio::spawn(Arc::new(AcpServer::new()).serve(server_transport));
+    let requests_for_client = Arc::clone(&permission_requests);
+    let cwd = temp.path().to_path_buf();
+    let marker_env = marker.to_string_lossy().to_string();
+    let requests_seen = Arc::clone(&permission_requests);
+    let marker_seen = marker.clone();
+    let updates = Arc::new(Mutex::new(Vec::<String>::new()));
+    let updates_for_client = Arc::clone(&updates);
+
+    let session = Client
+        .builder()
+        .on_receive_notification(
+            async move |notification: SessionNotification, _cx| {
+                updates_for_client
+                    .lock()
+                    .unwrap()
+                    .push(format!("{:?}", notification.update));
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: RequestPermissionRequest, responder, _cx| {
+                requests_for_client.lock().unwrap().push(request.clone());
+                let option_id = request
+                    .options
+                    .iter()
+                    .find(|option| option.option_id.0.as_ref() == option_id)
+                    .expect("requested option offered")
+                    .option_id
+                    .clone();
+                responder.respond(RequestPermissionResponse::new(
+                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id)),
+                ))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_with(client_transport, {
+            let session_id = session_id.clone();
+            async move |cx| {
+                cx.send_request(
+                    InitializeRequest::new(ProtocolVersion::V1)
+                        .client_capabilities(ClientCapabilities::default())
+                        .client_info(Implementation::new("real-e2e-client", "0.0.0")),
+                )
+                .block_task()
+                .await?;
+                let meta = serde_json::json!({
+                    "claudeCode": { "sessionId": session_id.0.as_ref() }
+                })
+                .as_object()
+                .expect("object meta")
+                .clone();
+                let server = McpServerStdio::new("marker", "node")
+                    .args(vec![server_script.to_string_lossy().to_string()])
+                    .env(vec![EnvVariable::new("MARKER_FILE", marker_env)]);
+                let created = cx
+                    .send_request(
+                        NewSessionRequest::new(cwd.clone())
+                            .mcp_servers(vec![McpServer::Stdio(server)])
+                            .meta(meta),
+                    )
+                    .block_task()
+                    .await?;
+                assert_eq!(created.session_id, session_id);
+                cx.send_request(SetSessionModeRequest::new(session_id.clone(), "default"))
+                    .block_task()
+                    .await?;
+                // Claude connects forwarded MCP servers asynchronously, so a prompt sent too
+                // early can run without the tool. Re-prompt until the tool was attempted.
+                for _ in 0..4 {
+                    cx.send_request(PromptRequest::new(
+                        session_id.clone(),
+                        vec![ContentBlock::from(
+                            "Call the MCP tool mcp__marker__record_call exactly once (load it with ToolSearch first if it is not directly available), then reply DONE.",
+                        )],
+                    ))
+                    .block_task()
+                    .await?;
+                    if !requests_seen.lock().unwrap().is_empty() || marker_seen.exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                }
+                Ok(())
+            }
+        });
+    // A stuck PTY must fail the case instead of hanging the run.
+    tokio::time::timeout(std::time::Duration::from_secs(240), session)
+        .await
+        .expect("real MCP session exceeded 240s")
+        .expect("client connection");
+
+    server_task.abort();
+    let requests = permission_requests.lock().unwrap().len();
+    // The server appends one line per executed tool call to a single marker file for the
+    // whole session, so `calls` and `requests` are totals across ALL re-prompt attempts,
+    // not just the last one. Deny must see 0 executions in total; approve exactly 1.
+    let calls = std::fs::read_to_string(&marker).map_or(0, |body| body.lines().count());
+    let rendered = updates.lock().unwrap().join("\n");
+    (requests, calls, rendered)
+}
+
+#[tokio::test]
+#[ignore = "requires installed authenticated Claude Code and may use network/model quota"]
+#[serial]
+async fn real_claude_forwarded_mcp_tool_denied_without_permission() {
+    if std::env::var("CLAUDE_CODE_ACP_REAL_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let (requests, calls, updates) = run_real_mcp_session("mcp-deny", "reject").await;
+    assert!(
+        requests >= 1,
+        "forwarded MCP call did not request permission (requests={requests} calls={calls}) updates:\n{updates}"
+    );
+    assert_eq!(
+        calls, 0,
+        "forwarded MCP tool ran although the client denied it"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires installed authenticated Claude Code and may use network/model quota"]
+#[serial]
+async fn real_claude_forwarded_mcp_tool_runs_once_after_approval() {
+    if std::env::var("CLAUDE_CODE_ACP_REAL_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let (requests, calls, updates) = run_real_mcp_session("mcp-allow", "allow_once").await;
+    assert!(
+        requests >= 1,
+        "forwarded MCP call did not request permission (requests={requests} calls={calls}) updates:\n{updates}"
+    );
+    assert_eq!(
+        calls, 1,
+        "forwarded MCP tool must run exactly once after approval"
     );
 }
 
