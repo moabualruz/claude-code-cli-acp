@@ -20,19 +20,20 @@ echo
 
 mkdir -p "$OUTPUT_DIR"
 
-# Define platform mappings: target -> (npm-os, npm-arch, binary-extension)
-# Note: We only package gnu variants for Linux
-declare -A platforms=(
-  ["aarch64-apple-darwin"]="darwin arm64 "
-  ["x86_64-apple-darwin"]="darwin x64 "
-  ["x86_64-unknown-linux-gnu"]="linux x64 "
-  ["aarch64-unknown-linux-gnu"]="linux arm64 "
-  ["x86_64-pc-windows-msvc"]="win32 x64 .exe"
-  ["aarch64-pc-windows-msvc"]="win32 arm64 .exe"
+# Define platform mappings: target|npm-os|npm-arch|binary-extension
+# Note: We only package gnu variants for Linux. An indexed array keeps this working on
+# bash 3.2 (macOS), which has no associative arrays.
+platforms=(
+  "aarch64-apple-darwin|darwin|arm64|"
+  "x86_64-apple-darwin|darwin|x64|"
+  "x86_64-unknown-linux-gnu|linux|x64|"
+  "aarch64-unknown-linux-gnu|linux|arm64|"
+  "x86_64-pc-windows-msvc|win32|x64|.exe"
+  "aarch64-pc-windows-msvc|win32|arm64|.exe"
 )
 
-for target in "${!platforms[@]}"; do
-  read os arch ext <<< "${platforms[$target]}"
+for platform in "${platforms[@]}"; do
+  IFS='|' read -r target os arch ext <<< "$platform"
 
   # Determine archive extension
   if [[ "$os" == "win32" ]]; then
@@ -75,7 +76,8 @@ for target in "${!platforms[@]}"; do
   # Find the template relative to this script
   TEMPLATE_PATH="$SCRIPT_DIR/../template/package.json"
 
-  envsubst < "$TEMPLATE_PATH" > "${pkg_dir}/package.json"
+  sed -e "s|\${PACKAGE_NAME}|${pkg_name}|g" -e "s|\${VERSION}|${VERSION}|g" \
+    -e "s|\${OS}|${os}|g" -e "s|\${ARCH}|${arch}|g" "$TEMPLATE_PATH" > "${pkg_dir}/package.json"
 
   if [[ -f "$REPO_ROOT/LICENSE" ]]; then
     cp "$REPO_ROOT/LICENSE" "${pkg_dir}/LICENSE"
