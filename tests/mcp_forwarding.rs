@@ -7,10 +7,10 @@ use std::{
 use agent_client_protocol::{
     Channel, Client,
     schema::{
-        ClientCapabilities, ContentBlock, Implementation, InitializeRequest, McpServer,
-        McpServerStdio, NewSessionRequest, PromptRequest, ProtocolVersion,
-        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-        SelectedPermissionOutcome, StopReason,
+        ClientCapabilities, ContentBlock, ErrorCode, Implementation, InitializeRequest,
+        LoadSessionRequest, McpServer, McpServerStdio, NewSessionRequest, PromptRequest,
+        ProtocolVersion, RequestPermissionOutcome, RequestPermissionRequest,
+        RequestPermissionResponse, SelectedPermissionOutcome, StopReason,
     },
 };
 use claude_code_cli_acp::acp::server::AcpServer;
@@ -179,6 +179,7 @@ async fn session_new_refuses_mcp_server_names_that_cannot_be_gated() {
     let server = Arc::new(AcpServer::new());
     let server_task = tokio::spawn(server.serve(server_transport));
     let cwd = home.to_path_buf();
+    let home_for_load = home.to_path_buf();
 
     Client
         .builder()
@@ -198,9 +199,27 @@ async fn session_new_refuses_mcp_server_names_that_cannot_be_gated() {
                 )
                 .block_task()
                 .await;
-            assert!(
-                created.is_err(),
-                "session/new accepted an ungateable server name"
+            assert_eq!(
+                created
+                    .expect_err("session/new accepted an ungateable server name")
+                    .code,
+                ErrorCode::InvalidParams
+            );
+            let loaded = cx
+                .send_request(
+                    LoadSessionRequest::new("10000000-0000-4000-8000-000000000099", home_for_load)
+                        .mcp_servers(vec![McpServer::Stdio(McpServerStdio::new(
+                            "demo_",
+                            "/bin/echo",
+                        ))]),
+                )
+                .block_task()
+                .await;
+            assert_eq!(
+                loaded
+                    .expect_err("session/load accepted an ungateable server name")
+                    .code,
+                ErrorCode::InvalidParams
             );
             Ok(())
         })

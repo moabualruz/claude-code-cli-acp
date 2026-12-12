@@ -364,14 +364,15 @@ pub fn mcp_permission_settings_json(servers: &[McpServer]) -> Value {
 }
 
 /// Refuses forwarded server names the ask rules cannot cover. Claude splits MCP tool
-/// names on `__`, so a server whose normalized name is empty or contains `__` would get
+/// names on `__`, so a server whose normalized name is empty, contains `__` or ends with `_`
+/// (its tool `t` becomes `mcp__a___t`, which splits as server `a`) would get
 /// a rule that reads as a different server and tool, and its tools would run ungated.
 pub fn validate_mcp_server_names(servers: &[McpServer]) -> Result<(), String> {
     for name in forwarded_server_names(servers) {
         let normalized = normalize_mcp_server_name(name);
-        if normalized.is_empty() || normalized.contains("__") {
+        if normalized.is_empty() || normalized.contains("__") || normalized.ends_with('_') {
             return Err(format!(
-                "MCP server name {name:?} is not supported: after normalization it is empty or contains \"__\", so its tools could not be gated behind permission requests"
+                "MCP server name {name:?} is not supported: after normalization it is empty, contains \"__\" or ends with \"_\", so its tools could not be gated behind permission requests"
             ));
         }
     }

@@ -283,14 +283,14 @@ fn mcp_permission_settings_ask_for_every_forwarded_server() {
 
 #[test]
 fn mcp_server_names_that_cannot_be_gated_are_refused() {
-    for name in ["a__b", "a..b", "a.-_.b", "", "..."] {
+    for name in ["a__b", "a..b", "a.-_.b", "", "...", "a_", "a.", "a b "] {
         let servers = [McpServer::Stdio(McpServerStdio::new(name, "/usr/bin/tool"))];
         assert!(
             validate_mcp_server_names(&servers).is_err(),
             "name {name:?} must be refused"
         );
     }
-    for name in ["local-tools", "a_b", "tools.v2", "MyServer"] {
+    for name in ["local-tools", "a_b", "tools.v2", "MyServer", "_a"] {
         let servers = [McpServer::Stdio(McpServerStdio::new(name, "/usr/bin/tool"))];
         assert!(
             validate_mcp_server_names(&servers).is_ok(),
