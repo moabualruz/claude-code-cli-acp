@@ -7,7 +7,10 @@ use agent_client_protocol::schema::{
     EnvVariable, HttpHeader, McpServer, McpServerHttp, McpServerStdio,
 };
 use claude_code_cli_acp::pty::input;
-use claude_code_cli_acp::pty::session::{ClaudePtyConfig, ClaudePtySession, mcp_config_json};
+use claude_code_cli_acp::pty::session::{
+    ClaudePtyConfig, ClaudePtySession, mcp_config_json, mcp_permission_settings_json,
+    validate_mcp_server_names,
+};
 use claude_code_cli_acp::terminal::recognizers::{
     PermissionDecision, ScreenStatus, recognize_permission_dialog, recognize_screen,
 };
@@ -238,5 +241,78 @@ fn wait_for_screen(session: &ClaudePtySession, needle: &str) {
         }
         assert!(Instant::now() < deadline, "timed out waiting for {needle}");
         thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn workspace_trust_keys_accept_only_known_layouts() {
+    use claude_code_cli_acp::terminal::recognizers::{TrustKeys, workspace_trust_keys};
+
+    let old_layout = "Is this a project you created or one you trust?\n ❯ 1. Yes, I trust this folder\n   2. No, exit";
+    assert_eq!(workspace_trust_keys(old_layout), Some(TrustKeys::Enter));
+
+    let layout_2_1_345 = "Is this a project you created or one you trust? (Like your\n own code)\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm";
+    assert_eq!(
+        workspace_trust_keys(layout_2_1_345),
+        Some(TrustKeys::DownThenEnter)
+    );
+
+    let unknown_cursor = "Is this a project you created or one you trust?\n   No, exit\n ❯ Always trust everything\n   Yes, I trust this folder";
+    assert_eq!(workspace_trust_keys(unknown_cursor), None);
+    let no_yes_below =
+        "Is this a project you created or one you trust?\n ❯ No, exit\n   Something else";
+    assert_eq!(workspace_trust_keys(no_yes_below), None);
+    assert_eq!(workspace_trust_keys("no cursor here"), None);
+}
+
+#[test]
+fn mcp_permission_settings_ask_for_every_forwarded_server() {
+    let settings = mcp_permission_settings_json(&[
+        McpServer::Stdio(McpServerStdio::new("local tools.v2", "/usr/bin/tool")),
+        McpServer::Stdio(McpServerStdio::new("caf\u{e9}", "/usr/bin/tool")),
+        McpServer::Http(McpServerHttp::new(
+            "remote-tools",
+            "https://mcp.example.com",
+        )),
+    ]);
+
+    assert_eq!(
+        settings["permissions"]["ask"],
+        serde_json::json!(["mcp__local_tools_v2", "mcp__caf_", "mcp__remote-tools"])
+    );
+}
+
+#[test]
+fn mcp_server_names_that_cannot_be_gated_are_refused() {
+    for name in [
+        "a__b",
+        "a..b",
+        "a.-_.b",
+        "",
+        "...",
+        "a_",
+        "a.",
+        "a b ",
+        "a\u{1F600}b",
+    ] {
+        let servers = [McpServer::Stdio(McpServerStdio::new(name, "/usr/bin/tool"))];
+        assert!(
+            validate_mcp_server_names(&servers).is_err(),
+            "name {name:?} must be refused"
+        );
+    }
+    for name in [
+        "local-tools",
+        "a_b",
+        "tools.v2",
+        "MyServer",
+        "_a",
+        "a\u{e9}b",
+    ] {
+        let servers = [McpServer::Stdio(McpServerStdio::new(name, "/usr/bin/tool"))];
+        assert!(
+            validate_mcp_server_names(&servers).is_ok(),
+            "name {name:?} must be accepted"
+        );
     }
 }

@@ -190,3 +190,51 @@ fn permission_title(text: &str) -> String {
         .unwrap_or("Claude permission request")
         .to_string()
 }
+
+/// How to accept the workspace trust dialog that the bridge already confirmed
+/// unconditionally before; only exact known layouts are accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustKeys {
+    /// Cursor already sits on "Yes, I trust this folder": press Enter.
+    Enter,
+    /// Claude Code 2.1.345 layout: cursor on "No, exit" with "Yes" directly below.
+    DownThenEnter,
+}
+
+pub fn workspace_trust_keys(screen: &str) -> Option<TrustKeys> {
+    let mut lines = screen
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    while let Some(line) = lines.next() {
+        let Some(selected) = line.strip_prefix('❯') else {
+            continue;
+        };
+        let selected = normalize(selected);
+        if selected.contains("yes, i trust this folder") {
+            return Some(TrustKeys::Enter);
+        }
+        if selected.contains("no, exit") {
+            let next = lines.next().map(normalize)?;
+            return next
+                .contains("yes, i trust this folder")
+                .then_some(TrustKeys::DownThenEnter);
+        }
+        return None;
+    }
+    None
+}
+
+/// A permission dialog that is still awaiting an answer: it must sit at the bottom of
+/// the screen. Dialog text left in scrollback above a fresh idle prompt is stale.
+pub fn pending_permission_dialog(text: &str) -> Option<PermissionDialog> {
+    let lines = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    if matches!(lines.last().map(|line| line.trim()), Some("❯" | ">")) {
+        return None;
+    }
+    let tail_start = lines.len().saturating_sub(16);
+    recognize_permission_dialog(&lines[tail_start..].join("\n"))
+}

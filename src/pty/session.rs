@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::pty::input;
 use crate::terminal::{
-    recognizers::{PermissionDecision, PermissionDialog, recognize_permission_dialog},
+    recognizers::{PermissionDecision, PermissionDialog, pending_permission_dialog},
     screen::TerminalScreen,
 };
 
@@ -115,6 +115,12 @@ impl ClaudePtySession {
             argv.push("--mcp-config".into());
             argv.push(path.into());
             argv.push("--strict-mcp-config".into());
+            argv.push("--settings".into());
+            argv.push(
+                mcp_permission_settings_json(&config.mcp_servers)
+                    .to_string()
+                    .into(),
+            );
         }
         let mut command = CommandBuilder::new(&argv[0]);
         command.args(argv.iter().skip(1));
@@ -238,7 +244,7 @@ impl ClaudePtySession {
     }
 
     pub fn permission_dialog(&self) -> anyhow::Result<Option<PermissionDialog>> {
-        Ok(recognize_permission_dialog(&self.screen_snapshot()?))
+        Ok(pending_permission_dialog(&self.screen_snapshot()?))
     }
 
     pub fn select_permission(&mut self, decision: PermissionDecision) -> anyhow::Result<bool> {
@@ -345,6 +351,55 @@ pub fn mcp_config_json(servers: &[McpServer]) -> Value {
         }
     }
     json!({ "mcpServers": mcp_servers })
+}
+
+/// Settings that force Claude to ask before any tool of a forwarded MCP server runs.
+/// Ask rules outrank allow rules, so user or project allow-lists cannot make a
+/// forwarded tool run without the ACP `session/request_permission` round trip.
+pub fn mcp_permission_settings_json(servers: &[McpServer]) -> Value {
+    let ask = forwarded_server_names(servers)
+        .map(|name| Value::String(format!("mcp__{}", normalize_mcp_server_name(name))))
+        .collect::<Vec<_>>();
+    json!({ "permissions": { "ask": ask } })
+}
+
+/// Refuses forwarded server names the ask rules cannot cover. Claude splits MCP tool
+/// names on `__`, so a server whose normalized name is empty, contains `__` or ends with `_`
+/// (its tool `t` becomes `mcp__a___t`, which splits as server `a`) would get
+/// a rule that reads as a different server and tool, and its tools would run ungated.
+pub fn validate_mcp_server_names(servers: &[McpServer]) -> Result<(), String> {
+    for name in forwarded_server_names(servers) {
+        let normalized = normalize_mcp_server_name(name);
+        if normalized.is_empty() || normalized.contains("__") || normalized.ends_with('_') {
+            return Err(format!(
+                "MCP server name {name:?} is not supported: after normalization it is empty, contains \"__\" or ends with \"_\", so its tools could not be gated behind permission requests"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn forwarded_server_names(servers: &[McpServer]) -> impl Iterator<Item = &str> {
+    servers.iter().filter_map(|server| match server {
+        McpServer::Stdio(server) => Some(server.name.as_str()),
+        McpServer::Http(server) => Some(server.name.as_str()),
+        McpServer::Sse(server) => Some(server.name.as_str()),
+        _ => None,
+    })
+}
+
+/// Mirrors Claude's `/[^a-zA-Z0-9_-]/g` replacement, which works on UTF-16 code units:
+/// a character outside the Basic Multilingual Plane becomes two underscores there.
+fn normalize_mcp_server_name(name: &str) -> String {
+    name.chars()
+        .flat_map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                std::iter::repeat_n(c, 1)
+            } else {
+                std::iter::repeat_n('_', c.len_utf16())
+            }
+        })
+        .collect()
 }
 
 fn headers_json(

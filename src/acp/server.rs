@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::{
     acp::updates,
     compat::claude_probe::ClaudeCli,
+    pty::session::validate_mcp_server_names,
     session::manager::{ManagedSession, SessionManager, TurnOptions},
     transcript::tailer::TranscriptLocator,
 };
@@ -307,6 +308,8 @@ impl AcpServer {
         request: NewSessionRequest,
         _cx: ConnectionTo<Client>,
     ) -> Result<NewSessionResponse, Error> {
+        validate_mcp_server_names(&request.mcp_servers)
+            .map_err(|reason| Error::invalid_params().data(reason))?;
         let session_id = requested_session_id(request.meta.as_ref())
             .unwrap_or_else(|| SessionId::new(Uuid::new_v4().to_string()));
         let session = self
@@ -339,6 +342,8 @@ impl AcpServer {
             return Ok(load_session_response(&session));
         }
 
+        validate_mcp_server_names(&request.mcp_servers)
+            .map_err(|reason| Error::invalid_params().data(reason))?;
         let locator = TranscriptLocator::default_home().map_err(internal_error)?;
         let has_transcript = locator
             .find_transcript(request.session_id.0.as_ref())

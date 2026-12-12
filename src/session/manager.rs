@@ -255,10 +255,10 @@ impl ManagedSession {
                 events.extend(tailer.poll()?);
             }
             let screen_text = pty.screen_snapshot();
-            let screen_is_idle = screen_text
-                .as_deref()
-                .ok()
-                .is_some_and(recognizers::recognize_idle);
+            let screen_is_idle = screen_text.as_deref().ok().is_some_and(|text| {
+                recognizers::recognize_idle(text)
+                    && recognizers::pending_permission_dialog(text).is_none()
+            });
             let has_assistant_event = events.iter().any(is_assistant_terminal_event);
             if has_assistant_event && (screen_is_idle || screen_text.is_err()) {
                 break;
@@ -459,8 +459,23 @@ fn permission_fingerprint(dialog: &PermissionDialog) -> String {
     )
 }
 
+/// Moves the cursor down to "Yes, I trust this folder" and presses Enter only once the
+/// screen shows the cursor there; fails closed if it never gets there.
+fn select_trust_yes(pty: &mut ClaudePtySession) -> anyhow::Result<()> {
+    for _ in 0..20 {
+        pty.write_bytes(b"\x1b[B")?;
+        std::thread::sleep(Duration::from_millis(250));
+        let screen = pty.screen_snapshot().unwrap_or_default();
+        if recognizers::workspace_trust_keys(&screen) == Some(recognizers::TrustKeys::Enter) {
+            pty.write_bytes(b"\r")?;
+            return Ok(());
+        }
+    }
+    anyhow::bail!("could not move Claude workspace trust cursor to the trust option")
+}
+
 fn wait_for_idle_prompt(pty: &mut ClaudePtySession, timeout: Duration) -> anyhow::Result<()> {
-    let startup_timeout = timeout.min(Duration::from_secs(20));
+    let startup_timeout = timeout.min(Duration::from_secs(45));
     let deadline = std::time::Instant::now() + startup_timeout;
     let mut confirmed_workspace_trust = false;
     loop {
@@ -471,7 +486,14 @@ fn wait_for_idle_prompt(pty: &mut ClaudePtySession, timeout: Duration) -> anyhow
         match screen_status {
             recognizers::ScreenStatus::Idle => return Ok(()),
             recognizers::ScreenStatus::WorkspaceTrust if !confirmed_workspace_trust => {
-                pty.write_bytes(b"\r")?;
+                let screen = pty.screen_snapshot().unwrap_or_default();
+                match recognizers::workspace_trust_keys(&screen) {
+                    Some(recognizers::TrustKeys::Enter) => pty.write_bytes(b"\r")?,
+                    Some(recognizers::TrustKeys::DownThenEnter) => {
+                        select_trust_yes(pty)?;
+                    }
+                    None => anyhow::bail!("unrecognized Claude workspace trust dialog layout"),
+                }
                 confirmed_workspace_trust = true;
             }
             _ => {}
