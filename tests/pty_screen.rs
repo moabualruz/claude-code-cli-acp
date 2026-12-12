@@ -269,6 +269,7 @@ fn workspace_trust_keys_accept_only_known_layouts() {
 fn mcp_permission_settings_ask_for_every_forwarded_server() {
     let settings = mcp_permission_settings_json(&[
         McpServer::Stdio(McpServerStdio::new("local tools.v2", "/usr/bin/tool")),
+        McpServer::Stdio(McpServerStdio::new("caf\u{e9}", "/usr/bin/tool")),
         McpServer::Http(McpServerHttp::new(
             "remote-tools",
             "https://mcp.example.com",
@@ -277,20 +278,37 @@ fn mcp_permission_settings_ask_for_every_forwarded_server() {
 
     assert_eq!(
         settings["permissions"]["ask"],
-        serde_json::json!(["mcp__local_tools_v2", "mcp__remote-tools"])
+        serde_json::json!(["mcp__local_tools_v2", "mcp__caf_", "mcp__remote-tools"])
     );
 }
 
 #[test]
 fn mcp_server_names_that_cannot_be_gated_are_refused() {
-    for name in ["a__b", "a..b", "a.-_.b", "", "...", "a_", "a.", "a b "] {
+    for name in [
+        "a__b",
+        "a..b",
+        "a.-_.b",
+        "",
+        "...",
+        "a_",
+        "a.",
+        "a b ",
+        "a\u{1F600}b",
+    ] {
         let servers = [McpServer::Stdio(McpServerStdio::new(name, "/usr/bin/tool"))];
         assert!(
             validate_mcp_server_names(&servers).is_err(),
             "name {name:?} must be refused"
         );
     }
-    for name in ["local-tools", "a_b", "tools.v2", "MyServer", "_a"] {
+    for name in [
+        "local-tools",
+        "a_b",
+        "tools.v2",
+        "MyServer",
+        "_a",
+        "a\u{e9}b",
+    ] {
         let servers = [McpServer::Stdio(McpServerStdio::new(name, "/usr/bin/tool"))];
         assert!(
             validate_mcp_server_names(&servers).is_ok(),

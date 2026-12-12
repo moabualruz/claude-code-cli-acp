@@ -388,13 +388,15 @@ fn forwarded_server_names(servers: &[McpServer]) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Mirrors Claude's `/[^a-zA-Z0-9_-]/g` replacement, which works on UTF-16 code units:
+/// a character outside the Basic Multilingual Plane becomes two underscores there.
 fn normalize_mcp_server_name(name: &str) -> String {
     name.chars()
-        .map(|c| {
+        .flat_map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
+                std::iter::repeat_n(c, 1)
             } else {
-                '_'
+                std::iter::repeat_n('_', c.len_utf16())
             }
         })
         .collect()
