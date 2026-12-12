@@ -166,6 +166,54 @@ async fn forwarded_mcp_tool_call_proceeds_after_approval() {
     assert!(temp.path().join("mcp-tool-ran").exists());
 }
 
+#[tokio::test]
+#[cfg(unix)]
+#[serial]
+async fn session_new_refuses_mcp_server_names_that_cannot_be_gated() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path();
+    let fake = home.join("claude-fake-mcp");
+    write_executable(&fake, FAKE_CLAUDE);
+    let _env = EnvGuard::set([("CLAUDE_CODE_CLI", fake.as_path()), ("HOME", home)]);
+    let (client_transport, server_transport) = Channel::duplex();
+    let server = Arc::new(AcpServer::new());
+    let server_task = tokio::spawn(server.serve(server_transport));
+    let cwd = home.to_path_buf();
+
+    Client
+        .builder()
+        .connect_with(client_transport, async move |cx| {
+            cx.send_request(
+                InitializeRequest::new(ProtocolVersion::V1)
+                    .client_capabilities(ClientCapabilities::default())
+                    .client_info(Implementation::new("test-client", "0.0.0")),
+            )
+            .block_task()
+            .await?;
+            let created = cx
+                .send_request(
+                    NewSessionRequest::new(cwd).mcp_servers(vec![McpServer::Stdio(
+                        McpServerStdio::new("demo__echo", "/bin/echo"),
+                    )]),
+                )
+                .block_task()
+                .await;
+            assert!(
+                created.is_err(),
+                "session/new accepted an ungateable server name"
+            );
+            Ok(())
+        })
+        .await
+        .expect("client connection");
+
+    server_task.abort();
+    assert!(
+        !home.join("mcp-config.json").exists(),
+        "claude was launched with an ungateable MCP server"
+    );
+}
+
 struct EnvGuard {
     previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
 }

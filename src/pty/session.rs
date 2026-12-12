@@ -357,29 +357,46 @@ pub fn mcp_config_json(servers: &[McpServer]) -> Value {
 /// Ask rules outrank allow rules, so user or project allow-lists cannot make a
 /// forwarded tool run without the ACP `session/request_permission` round trip.
 pub fn mcp_permission_settings_json(servers: &[McpServer]) -> Value {
-    let ask = servers
-        .iter()
-        .filter_map(|server| match server {
-            McpServer::Stdio(server) => Some(server.name.as_str()),
-            McpServer::Http(server) => Some(server.name.as_str()),
-            McpServer::Sse(server) => Some(server.name.as_str()),
-            _ => None,
-        })
-        .map(|name| {
-            let normalized: String = name
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            Value::String(format!("mcp__{normalized}"))
-        })
+    let ask = forwarded_server_names(servers)
+        .map(|name| Value::String(format!("mcp__{}", normalize_mcp_server_name(name))))
         .collect::<Vec<_>>();
     json!({ "permissions": { "ask": ask } })
+}
+
+/// Refuses forwarded server names the ask rules cannot cover. Claude splits MCP tool
+/// names on `__`, so a server whose normalized name is empty or contains `__` would get
+/// a rule that reads as a different server and tool, and its tools would run ungated.
+pub fn validate_mcp_server_names(servers: &[McpServer]) -> Result<(), String> {
+    for name in forwarded_server_names(servers) {
+        let normalized = normalize_mcp_server_name(name);
+        if normalized.is_empty() || normalized.contains("__") {
+            return Err(format!(
+                "MCP server name {name:?} is not supported: after normalization it is empty or contains \"__\", so its tools could not be gated behind permission requests"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn forwarded_server_names(servers: &[McpServer]) -> impl Iterator<Item = &str> {
+    servers.iter().filter_map(|server| match server {
+        McpServer::Stdio(server) => Some(server.name.as_str()),
+        McpServer::Http(server) => Some(server.name.as_str()),
+        McpServer::Sse(server) => Some(server.name.as_str()),
+        _ => None,
+    })
+}
+
+fn normalize_mcp_server_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn headers_json(

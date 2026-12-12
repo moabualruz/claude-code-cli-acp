@@ -7,7 +7,10 @@ use agent_client_protocol::schema::{
     EnvVariable, HttpHeader, McpServer, McpServerHttp, McpServerStdio,
 };
 use claude_code_cli_acp::pty::input;
-use claude_code_cli_acp::pty::session::{ClaudePtyConfig, ClaudePtySession, mcp_config_json};
+use claude_code_cli_acp::pty::session::{
+    ClaudePtyConfig, ClaudePtySession, mcp_config_json, mcp_permission_settings_json,
+    validate_mcp_server_names,
+};
 use claude_code_cli_acp::terminal::recognizers::{
     PermissionDecision, ScreenStatus, recognize_permission_dialog, recognize_screen,
 };
@@ -260,4 +263,38 @@ fn workspace_trust_keys_accept_only_known_layouts() {
         "Is this a project you created or one you trust?\n ❯ No, exit\n   Something else";
     assert_eq!(workspace_trust_keys(no_yes_below), None);
     assert_eq!(workspace_trust_keys("no cursor here"), None);
+}
+
+#[test]
+fn mcp_permission_settings_ask_for_every_forwarded_server() {
+    let settings = mcp_permission_settings_json(&[
+        McpServer::Stdio(McpServerStdio::new("local tools.v2", "/usr/bin/tool")),
+        McpServer::Http(McpServerHttp::new(
+            "remote-tools",
+            "https://mcp.example.com",
+        )),
+    ]);
+
+    assert_eq!(
+        settings["permissions"]["ask"],
+        serde_json::json!(["mcp__local_tools_v2", "mcp__remote-tools"])
+    );
+}
+
+#[test]
+fn mcp_server_names_that_cannot_be_gated_are_refused() {
+    for name in ["a__b", "a..b", "a.-_.b", "", "..."] {
+        let servers = [McpServer::Stdio(McpServerStdio::new(name, "/usr/bin/tool"))];
+        assert!(
+            validate_mcp_server_names(&servers).is_err(),
+            "name {name:?} must be refused"
+        );
+    }
+    for name in ["local-tools", "a_b", "tools.v2", "MyServer"] {
+        let servers = [McpServer::Stdio(McpServerStdio::new(name, "/usr/bin/tool"))];
+        assert!(
+            validate_mcp_server_names(&servers).is_ok(),
+            "name {name:?} must be accepted"
+        );
+    }
 }
